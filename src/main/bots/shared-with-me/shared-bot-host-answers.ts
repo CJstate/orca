@@ -3,6 +3,7 @@
 import { SHARED_BOT_HOST_ERRORS } from '../../../shared/bots/shared-bot-hosts'
 import type { RuntimeRpcResponse } from '../../../shared/remote-runtime/rpc/runtime-rpc-envelope'
 import type { RpcResponse } from '../../../shared/remote-runtime/rpc/rpc-response-shape'
+import { sharedHostFull } from '../../ipc/runtime-environments/connections/runtime-environment-relay-link'
 import { translateMain } from '../../i18n/main-i18n'
 import type { SharedBotHostEntry } from './shared-bot-host-store'
 
@@ -30,9 +31,15 @@ export function sharedBotOffline(
   return sharedBotFailure(
     method,
     SHARED_BOT_HOST_ERRORS.offline,
-    translateMain('bots.sharedAgents.ownerOffline', '{{ownerName}}’s computer is offline', {
-      ownerName: entry.ownerName
-    })
+    sharedHostFull(entry.environmentId).full
+      ? translateMain(
+          'bots.sharedAgents.ownerFull',
+          '{{ownerName}}’s computer has reached its connection limit. Try again later.',
+          { ownerName: entry.ownerName }
+        )
+      : translateMain('bots.sharedAgents.ownerOffline', '{{ownerName}}’s computer is offline', {
+          ownerName: entry.ownerName
+        })
   )
 }
 

@@ -147,6 +147,7 @@ export class SharedBotHosts {
       sharedBotHostView(sharedBotCard(entry, this.shares?.get(entry.shareId)), {
         link: this.linkFor(entry).current(),
         accepting: this.offerWaits.connecting(entry.shareId, this.linkFor(entry).current()),
+        hostFull: this.linkFor(entry).hostFull() || undefined,
         holds: entry.hostKey !== undefined,
         held: this.held.views(entry)
       })
@@ -345,6 +346,7 @@ export class SharedBotHosts {
       link = sharedBotHostLink({
         environmentId: entry.environmentId,
         hasCredential: () => hasRelayCredential(this.store.get(entry.shareId), this.now()),
+        onHostFullChanged: () => this.publish(),
         // The host refused this device, or dropped it while live (a revoke closes it): the cloud says.
         onLinkChanged: (next, previous) => {
           this.publish()

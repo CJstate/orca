@@ -190,6 +190,10 @@ function openRelayRuntimeChannel(
         // anything else. Resume: renew alongside.
         const mode = dial.kind === 'resume' ? 'renew' : 'install'
         const kept = keepRelayResumeCredential(calls.port, mode, liveStore, 'runtime')
+        void kept.then(
+          () => state !== 'closed' && events.onCredentialKept?.(),
+          () => {}
+        )
         const becomeReady = (): void => {
           if (state !== 'closed' && !ready) {
             ready = true

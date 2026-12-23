@@ -302,6 +302,10 @@ export class E2EEChannel {
     })
   }
 
+  /** Bytes that answer no request; false once this channel can't send. */
+  sendBinary = (plaintext: Uint8Array): boolean =>
+    this.state === 'ready' && this.enqueueV2({ kind: 'binary', plaintext }, 'other') !== false
+
   private enqueueV2(
     item: V2OutboundItem,
     method: string,

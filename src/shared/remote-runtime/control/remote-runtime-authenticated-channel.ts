@@ -27,6 +27,8 @@ export type AuthenticatedRuntimeChannelEvents = {
   /** Any inbound traffic, transport pings and pongs included. */
   onActivity?: () => void
   onRoundTrip?: (rttMs: number) => void
+  /** Relay only: the link's own credential was installed, or its expiry renewed. */
+  onCredentialKept?: () => void
   /** Once, for any end the channel's owner didn't ask for with close(). */
   onClosed: (
     error: RemoteRuntimeClientError,

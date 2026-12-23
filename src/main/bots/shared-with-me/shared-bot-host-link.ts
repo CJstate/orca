@@ -14,7 +14,10 @@ import {
   sendRemoteRuntimeSharedControlRequest
 } from '../../ipc/runtime-environments/connections/runtime-environment-request-connections'
 import { onRuntimeEnvironmentDiagnostics } from '../../ipc/runtime-environments/status/runtime-environment-diagnostics-broadcast'
-import { clearRelayDialHolds } from '../../ipc/runtime-environments/connections/runtime-environment-relay-link'
+import {
+  clearRelayHostOfflineHolds,
+  sharedHostFull
+} from '../../ipc/runtime-environments/connections/runtime-environment-relay-link'
 
 type Settled = Exclude<SharedHostLink, 'connecting'>
 
@@ -24,6 +27,8 @@ const REQUEST_TIMEOUT_MS = 15_000
 
 export type SharedBotHostLink = {
   current: () => SharedHostLink
+  /** The host is there but refused the last dial: it has as many connections as it takes. */
+  hostFull: () => boolean
   /** Opens the host's connection unless it is live; resolves once that dial settles. */
   connect: () => Promise<Settled>
   /** The dial in flight, or how the link stands now. */
@@ -37,9 +42,11 @@ export function sharedBotHostLink(deps: {
   /** Whether the share still has a credential to dial: once refused, it is unpaired until re-accepted. */
   hasCredential: () => boolean
   onLinkChanged: (link: SharedHostLink, previous: SharedHostLink) => void
+  onHostFullChanged?: () => void
 }): SharedBotHostLink {
   const { environmentId } = deps
   let closed = false
+  let hostFull = false
   // Ready is live, and a closed connection away (unpaired once its credential is gone). The link
   // reads as connecting only until the host first answers or is found away: a redial behind a drop,
   // or inside Relay's host-offline hold (one open channel the whole outage), stays away until it
@@ -109,7 +116,14 @@ export function sharedBotHostLink(deps: {
       return
     }
     const { state } = event.diagnostics
+    const full = state !== 'ready' && sharedHostFull(environmentId).full
+    const fullChanged = full !== hostFull
+    hostFull = full
+    const before = link
     setLink(linkOf(event.diagnostics, link))
+    if (fullChanged && link === before && !closed) {
+      deps.onHostFullChanged?.()
+    }
     if (!dial) {
       return
     }
@@ -149,6 +163,7 @@ export function sharedBotHostLink(deps: {
       : (joinDial() ?? Promise.resolve(link === 'connecting' ? 'offline' : link))
   return {
     current: () => link,
+    hostFull: () => hostFull,
     connect: () => {
       const paired = connection()
       if (!paired || closed) {
@@ -162,9 +177,13 @@ export function sharedBotHostLink(deps: {
       if (joined) {
         return joined
       }
+      // Asked every list read while the link is down: a full host is dialed again on its own wait.
+      if (sharedHostFull(environmentId).heldMs > 0) {
+        return Promise.resolve('offline')
+      }
       const settledDial = awaitDial()
       // Asked for now (the host is back, or a phone needs it): no stale host-offline hold delays it.
-      clearRelayDialHolds(environmentId)
+      clearRelayHostOfflineHolds(environmentId)
       ensureRemoteRuntimeSharedControlConnection(environmentId, paired)
       reconnectRemoteRuntimeSharedControlConnection(environmentId)
       if (getRemoteRuntimeSharedControlDiagnostics(environmentId)?.state === 'ready') {

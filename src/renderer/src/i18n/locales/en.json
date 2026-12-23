@@ -392,6 +392,7 @@
     },
     "botWindow": {
       "offlineNotice": "Host is offline. Actions are unavailable until it reconnects.",
+      "hostFullNotice": "This computer has reached its connection limit. Orca will keep trying.",
       "offlineBot": "Offline bot"
     },
     "tabWindow": {
@@ -31081,6 +31082,7 @@
   "bots": {
     "sharedAgents": {
       "ownerOffline": "{{ownerName}}’s computer is offline",
+      "ownerFull": "{{ownerName}}’s computer has reached its connection limit. Try again later.",
       "unshared": "This agent is no longer shared."
     },
     "connectorBrowser": {
@@ -31117,6 +31119,7 @@
       "settings": "Bot settings…",
       "share": "Share…",
       "disconnected": "Disconnected",
+      "hostFull": "Connection limit reached",
       "connecting": "Connecting…",
       "runsOn": "Runs on {{host}}",
       "permissionNeeded": "Permission needed"

@@ -6,7 +6,10 @@ import {
 import type { RemoteRuntimeSharedControlConnection } from '../../../../shared/remote-runtime/control/remote-runtime-shared-control-connection'
 import type { RemoteRuntimeSharedControlConnectionOptions } from '../../../../shared/remote-runtime/control/remote-runtime-shared-control-types'
 import { remoteRuntimeOneLinkAllowed } from './runtime-environment-one-link'
-import { onTeamCapabilitiesInvalidated } from '../../../orca-profiles/cloud-auth/active-team-capabilities'
+import {
+  isActiveCloudFlagOff,
+  onTeamCapabilitiesInvalidated
+} from '../../../orca-profiles/cloud-auth/active-team-capabilities'
 import type { AuthenticatedRuntimeChannelOpener } from '../../../../shared/remote-runtime/control/remote-runtime-authenticated-channel'
 import { sharedHostKey } from '../../../../shared/remote-runtime/pairing/shared-host-keys'
 import {
@@ -16,11 +19,19 @@ import {
 } from '../../../../shared/remote-runtime/control/remote-runtime-relay-authenticated-channel'
 import { RelayRuntimeDialMemory } from '../../../../shared/remote-runtime/control/remote-runtime-relay-dial-memory'
 import type { PairedRuntimeConnection } from '../../../../shared/remote-runtime/pairing/paired-runtime-connection'
-import { isRuntimeRelayEndpoint } from '../../../../shared/remote-runtime/pairing/runtime-relay-endpoint'
+import {
+  isRuntimeRelayEndpoint,
+  parseRuntimeRelayEndpoint
+} from '../../../../shared/remote-runtime/pairing/runtime-relay-endpoint'
 import { RemoteRuntimeClientError } from '../../../../shared/remote-runtime/remote-runtime-client-error'
 import type { SharedHostLinkEntry } from '../../../../shared/remote-runtime/relay/client/shared-host-relay-link'
 import { NODE_RELAY_CLIENT_PLATFORM } from '../../../../shared/remote-runtime/relay/client/node/node-relay-client-platform'
 import { pairedRuntimeConnectionIdentity } from '../../../../shared/remote-runtime/pairing/paired-runtime-connection'
+import {
+  SharedHostLinks,
+  type SharedHostLinkMember
+} from '../../../../shared/remote-runtime/control/shared-host-links'
+import { ORCA_CLOUD_SHARED_HOST_ONE_LINK_FLAG } from '../../../../shared/orca-profiles/orca-cloud-capabilities'
 
 // Test-only Relay pairings keep their resume credential for this app run; a restart pairs again.
 const entries = new Map<string, SharedHostLinkEntry>()
@@ -28,6 +39,12 @@ const entries = new Map<string, SharedHostLinkEntry>()
 const dialMemories = new Map<string, RelayRuntimeDialMemory>()
 // The same, for each Relay host's relayed-WSL-host socket (relayed-wsl-host-connection.ts).
 const relayedDialMemories = new Map<string, RelayRuntimeDialMemory>()
+// Each shared agent's place on its host's one link, by environment, its relayed-WSL-host socket's too.
+const sharedHostMembers = new Map<string, SharedHostLinkMember>()
+const relayedSharedHostMembers = new Map<string, SharedHostLinkMember>()
+const sharedHostLinks = new SharedHostLinks({
+  on: () => !isActiveCloudFlagOff(ORCA_CLOUD_SHARED_HOST_ONE_LINK_FLAG)
+})
 // Relay channels open now, each with its one-link decision and a cut that ends it as a drop.
 const liveRelayChannels = new Set<{ allowed: () => boolean; cut: () => void }>()
 
@@ -44,7 +61,9 @@ export function relayControlChannelOpener(
   // Tests reach a stand-in cell; the app dials the real one.
   platform = NODE_RELAY_CLIENT_PLATFORM,
   // A shared agent's host keeps its Relay credentials with its share; a test pairing, here.
-  sharedHostRelay?: RuntimeRelayCredentialStore
+  sharedHostRelay?: RuntimeRelayCredentialStore,
+  // Shares of one host use one link between them.
+  member?: SharedHostLinkMember
 ): ((clientCapabilities: readonly string[]) => AuthenticatedRuntimeChannelOpener) | null {
   if (!isRuntimeRelayEndpoint(connection.endpoint)) {
     return null
@@ -68,13 +87,17 @@ export function relayControlChannelOpener(
       newId: randomUUID,
       memory
     })
-    return (events) => {
+    const own: AuthenticatedRuntimeChannelOpener = (events) => {
       if (!allowed()) {
         return { ok: false, error: relayOneLinkOffError() }
       }
       const live = { allowed, cut: () => {} }
       const opened = relay({
         ...events,
+        onCredentialKept: () => {
+          noteCredentialRenewed(store)
+          events.onCredentialKept?.()
+        },
         onClosed: (...closed) => {
           liveRelayChannels.delete(live)
           events.onClosed(...closed)
@@ -95,7 +118,35 @@ export function relayControlChannelOpener(
       liveRelayChannels.add(live)
       return { ok: true, channel: { ...channel, close } }
     }
+    return member ? member.opener(own, clientCapabilities) : own
   }
+}
+
+function noteCredentialRenewed(store: RuntimeRelayCredentialStore): void {
+  const entry = store.entry()
+  if (entry?.resume) {
+    store.save({ ...entry, resume: { ...entry.resume, renewedAt: Date.now() } })
+  }
+}
+
+/** The share's place on its host's one link; null for a host this computer paired with itself. */
+export function sharedHostLinkMember(
+  connection: PairedRuntimeConnection,
+  memory: RelayRuntimeDialMemory,
+  relay: RuntimeRelayCredentialStore | undefined,
+  platform = NODE_RELAY_CLIENT_PLATFORM,
+  links = sharedHostLinks
+): SharedHostLinkMember | undefined {
+  const reach = parseRuntimeRelayEndpoint(connection.endpoint)
+  return relay && reach && connection.credential.kind === 'device-key'
+    ? links.member({
+        connection,
+        relayHostId: reach.relayHostId,
+        platform,
+        entry: relay.entry,
+        noteDialFailed: (error) => memory.noteDialFailed(error)
+      })
+    : undefined
 }
 
 /** A control connection's one-link options for its host (runtime-environment-one-link.ts). */
@@ -104,21 +155,30 @@ export function controlLinkOptions(
   connection: PairedRuntimeConnection,
   // Tests reach a stand-in cell; the app dials the real one.
   platform = NODE_RELAY_CLIENT_PLATFORM
-): Pick<RemoteRuntimeSharedControlConnectionOptions, 'binaryChannels' | 'openChannel'> {
+): Pick<
+  RemoteRuntimeSharedControlConnectionOptions,
+  'binaryChannels' | 'openChannel' | 'retryNotBeforeMs'
+> {
   const memory = new RelayRuntimeDialMemory()
+  const relay = sharedHostKey(environmentId)?.relay
+  const member = sharedHostLinkMember(connection, memory, relay, platform)
   const openChannel = relayControlChannelOpener(
     connection,
     () => remoteRuntimeOneLinkAllowed(environmentId, connection),
     memory,
     platform,
-    sharedHostKey(environmentId)?.relay
+    relay,
+    member
   )
   if (openChannel) {
     dialMemories.set(environmentId, memory)
-  }
-  if (openChannel) {
+    noteSharedHostMember(sharedHostMembers, environmentId, member)
     // Its link is all a Relay host has, so it always carries channels; the opener decides per dial.
-    return { binaryChannels: true, openChannel }
+    return {
+      binaryChannels: true,
+      openChannel,
+      ...(member ? { retryNotBeforeMs: member.heldMs } : {})
+    }
   }
   return { binaryChannels: remoteRuntimeOneLinkAllowed(environmentId, connection) }
 }
@@ -157,8 +217,31 @@ function relayOneLinkOffError(): RemoteRuntimeClientError {
   )
 }
 
+function noteSharedHostMember(
+  members: Map<string, SharedHostLinkMember>,
+  environmentId: string,
+  member: SharedHostLinkMember | undefined
+): void {
+  if (member) {
+    members.set(environmentId, member)
+  } else {
+    members.delete(environmentId)
+  }
+}
+
 /** Explicit Connect (one host) or the OS or network coming back (all): dial now, not after a hold. */
 export function clearRelayDialHolds(environmentId?: string): void {
+  for (const [id, member] of [...sharedHostMembers, ...relayedSharedHostMembers]) {
+    if (environmentId === undefined || id === environmentId) {
+      member.liftHold()
+    }
+  }
+  clearRelayHostOfflineHolds(environmentId)
+}
+
+/** Orca Cloud says the host is online: no stale host-offline hold delays its dial. A host that was
+ *  full is no emptier for being online, so that wait stands. */
+export function clearRelayHostOfflineHolds(environmentId?: string): void {
   // A machine's relayed-WSL-host socket dials on a memory of its own; a Connect lifts its hold too.
   for (const [id, memory] of [...dialMemories, ...relayedDialMemories]) {
     if (environmentId === undefined || id === environmentId) {
@@ -167,12 +250,20 @@ export function clearRelayDialHolds(environmentId?: string): void {
   }
 }
 
+/** Whether Relay refused this shared agent's host for want of room, and how long until the next dial. */
+export function sharedHostFull(environmentId: string): { full: boolean; heldMs: number } {
+  const member = sharedHostMembers.get(environmentId)
+  return { full: member?.hostFull() ?? false, heldMs: member?.heldMs() ?? 0 }
+}
+
 /** A host's control connection closed: it stops being the host's one link, and its dial memory goes. */
 export function releaseRemoteRuntimeOneLink(environmentId: string): void {
   clearRemoteRuntimeOneLink(environmentId)
   dialMemories.delete(environmentId)
   // Its relayed WSL hosts' socket goes with the machine's own control connection.
   relayedDialMemories.delete(environmentId)
+  sharedHostMembers.delete(environmentId)
+  relayedSharedHostMembers.delete(environmentId)
   releaseListeners.forEach((listener) => listener(environmentId))
 }
 
@@ -189,17 +280,28 @@ export function relayedHostLinkOptions(
   environmentId: string,
   connection: PairedRuntimeConnection,
   platform = NODE_RELAY_CLIENT_PLATFORM
-): Pick<RemoteRuntimeSharedControlConnectionOptions, 'binaryChannels' | 'openChannel'> {
+): Pick<
+  RemoteRuntimeSharedControlConnectionOptions,
+  'binaryChannels' | 'openChannel' | 'retryNotBeforeMs'
+> {
   const memory = new RelayRuntimeDialMemory()
+  const relay = sharedHostKey(environmentId)?.relay
+  const member = sharedHostLinkMember(connection, memory, relay, platform)
   const openChannel = relayControlChannelOpener(
     connection,
     () => remoteRuntimeOneLinkAllowed(environmentId, connection),
     memory,
     platform,
-    sharedHostKey(environmentId)?.relay
+    relay,
+    member
   )
   if (openChannel) {
     relayedDialMemories.set(environmentId, memory)
+    noteSharedHostMember(relayedSharedHostMembers, environmentId, member)
   }
-  return { binaryChannels: true, ...(openChannel ? { openChannel } : {}) }
+  return {
+    binaryChannels: true,
+    ...(openChannel ? { openChannel } : {}),
+    ...(member ? { retryNotBeforeMs: member.heldMs } : {})
+  }
 }
