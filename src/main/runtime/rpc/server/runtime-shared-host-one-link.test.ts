@@ -29,7 +29,6 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-// A real host and cell: each case waits on a few dials over loopback.
 const TIMEOUT = 30_000
 const BOTS = ['bot-1', 'bot-2', 'bot-3']
 const TEAMMATES = ['ann', 'bob', 'cat']
@@ -43,8 +42,8 @@ type Opened = {
 }
 
 /** One teammate's Orca: its shares of the host, each opened as its own control connection would. */
-function teammateDesktop(host: Host, clock: { now: number } = { now: Date.now() }) {
-  const links = new SharedHostLinks({ on: () => true, now: () => clock.now, random: () => 1 })
+function teammateDesktop(host: Host) {
+  const links = new SharedHostLinks()
   const platform = {
     ...NODE_RELAY_CLIENT_PLATFORM,
     createSocket: (
@@ -151,6 +150,7 @@ describe('agents shared from one computer', () => {
         expect(await call(share, 'status.get')).toMatchObject({ ok: true })
       }
     },
+    // A real host and cell: each case waits on a few dials over loopback.
     TIMEOUT
   )
 
@@ -183,6 +183,7 @@ describe('agents shared from one computer', () => {
       expect(await shares[0]!.open().live).not.toBe(true)
       expect(again.closed()).toBeNull()
     },
+    // A real host and cell: each case waits on a few dials over loopback.
     TIMEOUT
   )
 
@@ -209,6 +210,7 @@ describe('agents shared from one computer', () => {
       )
       expect(await call(link, 'status.get')).toMatchObject({ ok: true })
     },
+    // A real host and cell: each case waits on a few dials over loopback.
     TIMEOUT
   )
 
@@ -240,6 +242,7 @@ describe('agents shared from one computer', () => {
       expect(host.dials.slice(before).map(({ code }) => code)).toEqual([4404, null])
       expect(host.openLinks()).toBe(1)
     },
+    // A real host and cell: each case waits on a few dials over loopback.
     TIMEOUT
   )
 
@@ -257,6 +260,7 @@ describe('agents shared from one computer', () => {
       expect(await liveAll(opened)).toEqual([true, true, true])
       expect(host.openLinks()).toBe(3)
     },
+    // A real host and cell: each case waits on a few dials over loopback.
     TIMEOUT
   )
 })
